@@ -17,9 +17,9 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(default="change-me")
     jwt_algorithm: str = Field(default="HS256")
 
-    default_session_seconds: int = Field(default=60)
-    optional_session_seconds: int = Field(default=75)
-    default_late_window_minutes: int = Field(default=10)
+    default_session_seconds: int = Field(default=300)
+    optional_session_seconds: int = Field(default=300)
+    default_late_window_minutes: int = Field(default=15)
     default_geofence_radius_m: int = Field(default=100)
     auto_create_schema: bool = Field(default=False)
 

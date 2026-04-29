@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.db.models import AttendanceRecord, AttendanceStatus, Class, Session, SessionStatus, Student
+from app.services.geo import haversine_distance_m, inside_radius_m
 
 
 def utcnow() -> datetime:
@@ -21,9 +22,10 @@ def build_session_select(session_id: UUID) -> Select[tuple[Session]]:
 
 
 def determine_status(now: datetime, ontime_expires_at: datetime, late_expires_at: datetime) -> AttendanceStatus:
-    _ = ontime_expires_at
-    if now <= late_expires_at:
+    if now <= ontime_expires_at:
         return AttendanceStatus.present
+    if now <= late_expires_at:
+        return AttendanceStatus.late
     return AttendanceStatus.rejected
 
 
@@ -151,13 +153,14 @@ async def register_student(
     db: AsyncSession,
     telegram_user_id: int,
     telegram_username: str | None,
-    student_id: str,
+    student_id: str | None,
     full_name: str,
 ) -> Student:
+    internal_student_id = (student_id or f"tg_{telegram_user_id}").strip()
     student = Student(
         telegram_user_id=telegram_user_id,
         telegram_username=telegram_username,
-        student_id=student_id.strip(),
+        student_id=internal_student_id,
         full_name=full_name.strip(),
     )
     db.add(student)
@@ -209,8 +212,20 @@ async def check_in_student(
         reject_reason = "Check-in is outside allowed time window."
 
     _ = pin_input
-    _ = session.classroom
     distance_m: float | None = None
+    classroom = session.classroom
+
+    if lat is None or lng is None:
+        status = AttendanceStatus.rejected
+        reject_reason = "Location is required."
+    elif not classroom or classroom.class_lat is None or classroom.class_lng is None:
+        status = AttendanceStatus.rejected
+        reject_reason = "Class location is not configured."
+    else:
+        distance_m = haversine_distance_m(classroom.class_lat, classroom.class_lng, lat, lng)
+        if not inside_radius_m(distance_m, classroom.allowed_radius_m):
+            status = AttendanceStatus.rejected
+            reject_reason = "Outside allowed classroom area."
 
     record = AttendanceRecord(
         session_id=session.id,
@@ -228,6 +243,8 @@ async def check_in_student(
 
     if status == AttendanceStatus.present:
         return CheckInResult(status=status, message="Check-in successful (present).", record=record)
+    if status == AttendanceStatus.late:
+        return CheckInResult(status=status, message="Check-in successful (late).", record=record)
     return CheckInResult(status=status, message=reject_reason or "Check-in rejected.", record=record)
 
 

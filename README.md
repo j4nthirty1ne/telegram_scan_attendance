@@ -59,15 +59,24 @@ Notes:
 - `/pilot_report [days]` group command for pilot KPIs
 - Group admin authorization checks for `/start_session` and `/set_*` commands
 - QR deep link generation for check-in
-- First-time student registration (student ID + full name)
-- Simple check-in mode: registered student scans QR and is marked present automatically
-- Attendance status logic (`present`, `rejected`)
+- First-time student registration (full name only)
+- Simple check-in mode: registered student scans QR (or taps Open Attendance) then taps Share Location once
+- Bot marks present only if student location is inside class radius
+- Default timing policy: `present` for first 5 minutes, then `late` for 15 minutes, then `rejected`
+- Attendance status logic (`present`, `late`, `rejected`)
 - `.xlsx` export command (`/export_last_session`)
 - Background session status refresh job
 - Auto group summary + auto `.xlsx` delivery when session closes
 - Delivery retry with exponential backoff for failed report sends
 - Teacher alert message after repeated report delivery failures
 - Pilot analytics endpoint: `GET /pilot/classes/{group_id}/metrics?days=14`
+
+Timing behavior:
+- Default session timeline is 20 minutes total.
+- First 5 minutes: `present`.
+- Next 15 minutes: `late`.
+- After 20 minutes: `rejected`.
+- At session close, bot auto-posts summary and `.xlsx` export.
 
 ## Notes
 

@@ -3,16 +3,24 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import UUID
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.enums import ChatMemberStatus
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import (
+    BufferedInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+)
 from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
-from app.bot.states import RegistrationState
+from app.bot.states import CheckInState, RegistrationState
 from app.config import get_settings
 from app.db.models import AttendanceRecord, Session, Student
 from app.db.session import AsyncSessionLocal
@@ -42,13 +50,31 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def location_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="Share Location & Check In", request_location=True)]],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
+def attendance_link_keyboard(deep_link: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="Open Attendance", url=deep_link)]]
+    )
+
+
 def parse_session_duration(command: CommandObject | None) -> int:
     if not command or not command.args:
         return settings.default_session_seconds
     args = command.args.strip()
-    if args not in {"60", "75"}:
+    try:
+        value = int(args)
+    except ValueError:
         return settings.default_session_seconds
-    return int(args)
+    if value < 30 or value > 3600:
+        return settings.default_session_seconds
+    return value
 
 
 def parse_location_args(command: CommandObject | None) -> tuple[float, float, int | None] | None:
@@ -137,16 +163,24 @@ async def start_session(message: Message, command: CommandObject) -> None:
     qr_photo = BufferedInputFile(qr_png, filename=f"session_{session.id}.png")
 
     caption_lines = [
-        "Attendance session started.",
-        f"On-time window: {duration_seconds}s",
-        f"Late window: {classroom.late_window_minutes} minutes",
-        f"Session ID: {str(session.id)[:8]}",
-        "Scan QR or tap the attendance link below.",
+        "Attendance is now open.",
+        f"On-time check-in: {duration_seconds // 60} minutes",
+        f"Late check-in: {classroom.late_window_minutes} minutes",
+        f"Session code: {str(session.id)[:8]}",
+        "",
+        "How to check in:",
+        "1. Scan this QR (or tap Open Attendance).",
+        "2. Tap Share Location & Check In.",
+        "",
+        "Backup link:",
         deep_link,
-        "Registered students are marked present automatically.",
     ]
 
-    await message.answer_photo(photo=qr_photo, caption="\n".join(caption_lines))
+    await message.answer_photo(
+        photo=qr_photo,
+        caption="\n".join(caption_lines),
+        reply_markup=attendance_link_keyboard(deep_link),
+    )
 
 
 @router.message(Command("set_class_location"))
@@ -318,24 +352,17 @@ async def handle_start(message: Message, command: CommandObject, state: FSMConte
         telegram_user_id = message.from_user.id if message.from_user else 0
         student = await get_student_by_telegram_user_id(db, telegram_user_id)
         if not student:
-            await state.set_state(RegistrationState.waiting_student_id)
+            await state.set_state(RegistrationState.waiting_full_name)
             await state.update_data(session_id=str(session.id))
-            await message.answer("First-time setup: send your Student ID.")
+            await message.answer("First-time setup: send your full name.")
             return
 
-        result = await check_in_student(db=db, session_id=session.id, student=student)
-        await message.answer(result.message)
-
-
-@router.message(RegistrationState.waiting_student_id)
-async def collect_student_id(message: Message, state: FSMContext) -> None:
-    student_id = (message.text or "").strip()
-    if not student_id:
-        await message.answer("Student ID cannot be empty. Send your Student ID.")
-        return
-    await state.update_data(student_id=student_id)
-    await state.set_state(RegistrationState.waiting_full_name)
-    await message.answer("Now send your full name.")
+        await state.set_state(CheckInState.waiting_location)
+        await state.update_data(session_id=str(session.id))
+        await message.answer(
+            "Tap Share Location & Check In.",
+            reply_markup=location_keyboard(),
+        )
 
 
 @router.message(RegistrationState.waiting_full_name)
@@ -347,8 +374,7 @@ async def collect_full_name_and_checkin(message: Message, state: FSMContext) -> 
 
     data = await state.get_data()
     session_id_raw = data.get("session_id")
-    student_id = data.get("student_id")
-    if not session_id_raw or not student_id:
+    if not session_id_raw:
         await state.clear()
         await message.answer("Session context expired. Please scan QR again.")
         return
@@ -365,11 +391,11 @@ async def collect_full_name_and_checkin(message: Message, state: FSMContext) -> 
 
     async with AsyncSessionLocal() as db:
         try:
-            student = await register_student(
+            await register_student(
                 db=db,
                 telegram_user_id=telegram_user_id,
                 telegram_username=telegram_username,
-                student_id=student_id,
+                student_id=None,
                 full_name=full_name,
             )
         except IntegrityError:
@@ -377,10 +403,61 @@ async def collect_full_name_and_checkin(message: Message, state: FSMContext) -> 
             await message.answer("Registration failed: Student ID or Telegram account already registered.")
             return
 
-        result = await check_in_student(db=db, session_id=session_id, student=student)
-        await message.answer(result.message)
+    await state.set_state(CheckInState.waiting_location)
+    await state.update_data(session_id=str(session_id))
+    await message.answer(
+        "Registration complete. Tap Share Location & Check In.",
+        reply_markup=location_keyboard(),
+    )
+
+
+@router.message(CheckInState.waiting_location, F.location)
+async def collect_location_and_checkin(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    session_id_raw = data.get("session_id")
+    if not session_id_raw:
+        await state.clear()
+        await message.answer("Session context missing. Please scan QR again.", reply_markup=ReplyKeyboardRemove())
+        return
+
+    try:
+        session_id = UUID(session_id_raw)
+    except ValueError:
+        await state.clear()
+        await message.answer("Session context invalid. Please scan QR again.", reply_markup=ReplyKeyboardRemove())
+        return
+
+    telegram_user_id = message.from_user.id if message.from_user else 0
+    location = message.location
+
+    async with AsyncSessionLocal() as db:
+        student = await get_student_by_telegram_user_id(db, telegram_user_id)
+        if not student:
+            await state.clear()
+            await message.answer(
+                "Student profile not found. Please scan QR and register again.",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+            return
+
+        result = await check_in_student(
+            db=db,
+            session_id=session_id,
+            student=student,
+            lat=location.latitude,
+            lng=location.longitude,
+        )
+        await message.answer(result.message, reply_markup=ReplyKeyboardRemove())
 
     await state.clear()
+
+
+@router.message(CheckInState.waiting_location)
+async def waiting_location_reminder(message: Message) -> None:
+    await message.answer(
+        "Please tap Share Location & Check In.",
+        reply_markup=location_keyboard(),
+    )
 
 
 @router.message(Command("my_status"))
@@ -414,4 +491,3 @@ async def my_status(message: Message) -> None:
             f"Checked in: {record.checked_in_at.isoformat()}\n"
             f"Reason: {record.reject_reason or '-'}"
         )
-

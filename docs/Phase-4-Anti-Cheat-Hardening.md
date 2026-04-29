@@ -15,8 +15,9 @@ Strengthen attendance integrity by enforcing PIN policy, location validation, an
 - Added authorization checks:
 - only Telegram group admins/owner can run `/start_session` and `/set_*` commands
 - Simplified student flow:
-- registered student scans QR and is marked `present` automatically
-- first-time student registers once, then auto-check-in continues
+- registered student scans QR, shares location once, then gets result
+- first-time student registers once, then location check-in continues
+- Added direct attendance link/button in group message for students with scan issues
 - Current status outcomes in simple mode: `present`, `rejected`.
 
 ## 3. Current User Experience
@@ -25,7 +26,8 @@ Strengthen attendance integrity by enforcing PIN policy, location validation, an
 2. Teacher starts session with `/start_session`.
 3. Student scans QR and opens bot in private chat.
 4. Student completes identity step (first-time only).
-5. Bot marks attendance immediately for valid session window.
+5. Student taps Share Location.
+6. Bot marks attendance only if location is inside class radius and session is valid.
 
 ## 4. Remaining
 
@@ -35,6 +37,6 @@ Strengthen attendance integrity by enforcing PIN policy, location validation, an
 
 ## 5. Acceptance Criteria
 
-- Registered student scan marks present without extra prompts.
+- Registered student scan requires one location tap, then marks present if inside radius.
 - First-time registration is required once.
 - Only authorized group admins can adjust class settings.
